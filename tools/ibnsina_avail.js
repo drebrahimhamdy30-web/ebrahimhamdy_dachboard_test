@@ -27,7 +27,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { hrMirror } = require('./ibnsina_hr_mirror');   // نسخة لـHR في فترة الانتقال
+const { hrMirror, hrOnly, hrCall } = require('./ibnsina_hr_mirror');   // نسخة لـHR — أو HR بس (hrOnly)
 
 const CFG = JSON.parse(fs.readFileSync(path.join(__dirname, 'ibnsina.local.json'), 'utf8'));
 const API = 'https://portalgateway.ibnsina-pharma.com/api';
@@ -49,6 +49,7 @@ const ALL = args.includes('--all');
 const LIMIT = (() => { const i = args.indexOf('--limit'); return i >= 0 ? Math.max(1, parseInt(args[i + 1]) || 0) : 0; })();
 
 async function rpc(fn, body) {
+  if (hrOnly(CFG)) return hrCall(CFG, fn, body);
   const r = await fetch(`${CFG.supabaseUrl}/rest/v1/rpc/${fn}`, {
     method: 'POST',
     headers: { apikey: CFG.anonKey, Authorization: 'Bearer ' + CFG.anonKey, 'Content-Type': 'application/json' },

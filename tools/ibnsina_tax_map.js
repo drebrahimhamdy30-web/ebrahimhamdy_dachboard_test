@@ -27,7 +27,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { hrMirror } = require('./ibnsina_hr_mirror');   // نسخة لـHR في فترة الانتقال
+const { hrMirror, hrOnly, hrCall } = require('./ibnsina_hr_mirror');   // نسخة لـHR — أو HR بس (hrOnly)
 
 const CFG = JSON.parse(fs.readFileSync(path.join(__dirname, 'ibnsina.local.json'), 'utf8'));
 const OUT = path.join(__dirname, 'ibnsina_tax_map.json');
@@ -217,6 +217,13 @@ async function push(state) {
   log(`رفع ${rows.length} صنف للقاعدة…`);
   let done = 0;
   for (let i = 0; i < rows.length; i += 300) {
+    if (hrOnly(CFG)) {
+      // HR بس (النظام القديم اتقفل للمشتريات): الفشل بيوقف الجولة زي ما كان
+      try { done += Number(await hrCall(CFG, 'ibnsina_tax_upsert', { p_rows: rows.slice(i, i + 300) })) || 0; }
+      catch (e) { console.error('فشل الرفع: ' + e.message); process.exit(1); }
+      if (i + 300 < rows.length) await sleep(300);
+      continue;
+    }
     const r = await fetch(`${CFG.supabaseUrl}/rest/v1/rpc/ibnsina_tax_upsert`, {
       method: 'POST',
       headers: { apikey: CFG.anonKey, Authorization: 'Bearer ' + CFG.anonKey, 'Content-Type': 'application/json' },

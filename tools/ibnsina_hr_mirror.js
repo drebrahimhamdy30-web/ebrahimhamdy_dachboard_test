@@ -34,4 +34,24 @@ async function hrMirror(cfg, fn, body) {
   }
 }
 
-module.exports = { hrMirror };
+/* ── HR أساسي (قرار المالك 2026-11-30): فاليكس اتقفل للمشتريات، فـ"hrOnly": true في ibnsina.local.json
+   بيخلّي كل النداءات تروح لـHR بس (ومنها قايمة الأصناف اللي دورها الفحص)، والنظام القديم مايتكلّمش خالص.
+   الفشل هنا بيرمي خطأ (مش تحذير) عشان الجولة تتسجّل فاشلة زي ما كانت مع النظام القديم. */
+function hrOnly(cfg) {
+  return !!(cfg && cfg.hrOnly === true && cfg.hrUrl && cfg.hrSyncKey && !String(cfg.hrSyncKey).startsWith('<'));
+}
+
+async function hrCall(cfg, fn, body) {
+  const url = String(cfg.hrUrl).replace(/\/+$/, '') + '/api/web/integrations/ibnsina/rpc/' + fn;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, body, { p_key: cfg.hrSyncKey })),
+    signal: AbortSignal.timeout(120000)
+  });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`HR ${fn} → HTTP ${r.status}: ${t.slice(0, 200)}`);
+  try { return JSON.parse(t); } catch { return t; }
+}
+
+module.exports = { hrMirror, hrOnly, hrCall };
