@@ -35,8 +35,14 @@ if ($Login) {
 $LogDir = Join-Path $Repo 'logs'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $Log = Join-Path $LogDir 'avail_agent.log'
-$cmd = "/c `"`"$Node`" `"$Agent`" >> `"$Log`" 2>&1`""
-$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $cmd -WorkingDirectory $Repo
+# من غير شباك ظاهر (الشباك كان بيتقفل بالغلط فالعامل يقف)، والمشغّل بيرجّعه لوحده لو وقف
+$Runner = Join-Path $PSScriptRoot 'avail_agent_run.ps1'
+$cmd = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Runner`""
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $cmd -WorkingDirectory $Repo
+# أي نسخة قديمة شغالة (المهمة أو العامل نفسه) تقف الأول عشان مايبقوش اتنين على نفس شبابيك كروم
+Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*avail_agent.js*' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
   -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
