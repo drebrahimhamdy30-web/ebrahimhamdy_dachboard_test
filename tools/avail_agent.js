@@ -9,7 +9,8 @@
 
    ⚠️ لازم يشتغل من جهاز على خط مصري (Cloudflare بتاعتهم بتحجب السيرفرات).
 
-   الإعدادات في ibnsina.local.json (مستثنى من git):
+   الإعدادات في ibnsina.local.json (مستثنى من git) — جنب العامل، وإلا C:/phalix/tools/ibnsina.local.json
+   (نفس ملف مهام ابن سينا على الماستر)، أو المسار في AVAIL_IBNSINA_CONFIG:
      "accounts":      { "<اسم الحساب>": { "user": "<كود الصيدلية>", "pass": "<كلمة السر>" } }
      "availBranches": { "<رقم الفرع في HR>": "<اسم الحساب>" }   ← اختياري (الافتراضي تحت)
      "hrUrl", "hrSyncKey"                                        ← نفس سكربتات ابن سينا
@@ -29,7 +30,17 @@ const fs = require('fs');
 const path = require('path');
 const pharma = require('./avail_pharma');
 
-const CFG = JSON.parse(fs.readFileSync(path.join(__dirname, 'ibnsina.local.json'), 'utf8'));
+// ملف ابن سينا: جنب العامل، وإلا ملف مهام ابن سينا على الماستر (C:\phalix\tools) — كلمات السر في مكان واحد
+const CFG_FILE = [
+  process.env.AVAIL_IBNSINA_CONFIG,
+  path.join(__dirname, 'ibnsina.local.json'),
+  'C:\\phalix\\tools\\ibnsina.local.json',
+].find((f) => f && fs.existsSync(f));
+if (!CFG_FILE) {
+  console.error('ملف ibnsina.local.json مش موجود (جنب العامل ولا في C:\\phalix\\tools)');
+  process.exit(1);
+}
+const CFG = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
 const HR_URL = String(process.env.AVAIL_HR_URL || CFG.hrUrl || '').replace(/\/+$/, '');
 const HR_KEY = String(process.env.AVAIL_HR_KEY || CFG.hrSyncKey || '');
 const API = 'https://portalgateway.ibnsina-pharma.com/api';
@@ -175,7 +186,7 @@ async function runJob(job) {
     return;
   }
   const withPharma = pharma.enabled() && !process.argv.includes('--no-pharma');
-  log(`عامل فحص التوفر (ابن سينا${withPharma ? ' + فارما' : ''}) ← ${HR_URL}`);
+  log(`عامل فحص التوفر (ابن سينا${withPharma ? ' + فارما' : ''}) ← ${HR_URL} — الإعدادات: ${CFG_FILE}`);
   const accounts = Object.entries(CFG.accounts || {}).filter(([, v]) => v && v.user && v.pass).map(([k]) => k);
   const host = require('os').hostname();
   for (;;) {
