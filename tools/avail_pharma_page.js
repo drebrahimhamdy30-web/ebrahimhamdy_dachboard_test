@@ -6,6 +6,7 @@
      __pharma.importCsv(rows)  ← رفع دفعة (كود 18 رقم + كمية) من «Import Products»
      __pharma.cartIds()        ← أكواد اللي دخل السلة فعلًا (اللي مادخلش = مش متوفر بالكمية دي)
      __pharma.clearCart()      ← «Reset» ثم «Clear Cart» (السلة كانت فاضية قبل الفحص)
+     __pharma.closeDialogs()   ← قفل أي نافذة فاضلة مفتوحة (قبل إعادة المحاولة)
    ده نفس اللي اتجرّب يدوي 2026-12-03 (رفع 926 صنف لطلبية المعمورة).
    ═══════════════════════════════════════════════════════════════════ */
 'use strict';
@@ -40,9 +41,10 @@ window.__pharma = (() => {
       const imp = document.querySelector('button.cx-import-btn');
       if (!imp) throw new Error('زرار Import Products مش موجود (الصفحة اتغيّرت أو الدخول انتهى)');
       imp.click();
+      // الموقع ساعات بيتأخر في فتح النافذة (فحص 26/12 وقع بعد 977 صنف ونجح لما اتعاد) — 20 ثانية بدل 6
       let inp = null;
-      for (let i = 0; i < 20 && !inp; i++) {
-        await sleep(300);
+      for (let i = 0; i < 60 && !inp; i++) {
+        await sleep(333);
         inp = document.querySelector('input[type=file]');
       }
       if (!inp) throw new Error('خانة رفع الملف مش موجودة');
@@ -90,6 +92,16 @@ window.__pharma = (() => {
         await sleep(500);
       }
       return entryInputs().length;
+    },
+    /** قفل أي نافذة مفتوحة (Close / ✕ / Escape) — قبل إعادة محاولة الرفع */
+    async closeDialogs() {
+      for (let i = 0; i < 6 && dialogs().length; i++) {
+        const b = dialogs().flatMap((d) => [...d.querySelectorAll('button')])
+          .find((x) => /^(Close|Cancel|×|✕)$/.test((x.innerText || '').trim()) || /close/i.test(x.getAttribute('aria-label') || ''));
+        if (b) b.click(); else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await sleep(600);
+      }
+      return dialogs().length;
     },
     async clearCart() {
       if (!entryInputs().length) return 0;

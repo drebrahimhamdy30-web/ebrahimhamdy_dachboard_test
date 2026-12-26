@@ -23,6 +23,14 @@ const { PHARMA_PAGE_LIB } = require('./avail_pharma_page');
 
 const QUICK_ORDER = 'https://shop.pharmaemarket.com/pharma/en/EGP/my-account/quick-order';
 const BATCH = 50;
+/** محاولات الدفعة لما خانة/زرار الرفع مايظهرش (بعد كل فشل: قفل النوافذ + إعادة تحميل الصفحة) */
+const BATCH_TRIES = 3;
+/** دفعتين ورا بعض اتخطّوا = الموقع واقع — نوقف بدل ما نلف على الباقي */
+const MAX_SKIPPED_IN_ROW = 2;
+/** صور الشاشة عند الفشل — آخر 10 بس */
+const SHOTS_DIR = fs.existsSync('C:\\phalix') ? 'C:\\phalix\\logs\\pharma' : path.join(__dirname, 'logs', 'pharma');
+/** أخطاء الواجهة اللي بتتحل بإعادة التحميل (مش دخول ولا سلة) */
+const RETRYABLE = /خانة رفع الملف|زرار Upload|زرار Import Products|كروم ماردش|تأكيد Clear Cart|خطأ في صفحة فارما/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dbg = (...a) => { if (process.env.AVAIL_DEBUG) console.log('   ·', new Date().toLocaleTimeString('en-GB'), ...a); };
 
@@ -100,12 +108,50 @@ async function page(name) {
     dbg('state', JSON.stringify(st));
     return st;
   };
-  return { evaluate, open, close: () => { try { ws.close(); } catch { /* */ } } };
+  /** صورة الشاشة وقت الفشل (عشان لو فارما غيّرت الموقع نعرف من أول مرة) */
+  const screenshot = async (tag) => {
+    try {
+      const r = await send('Page.captureScreenshot', { format: 'png' }, 20000);
+      if (!r.result?.data) return null;
+      fs.mkdirSync(SHOTS_DIR, { recursive: true });
+      const file = path.join(SHOTS_DIR, `${new Date().toISOString().replace(/[:.]/g, '-')}-${tag}.png`);
+      fs.writeFileSync(file, Buffer.from(r.result.data, 'base64'));
+      const old = fs.readdirSync(SHOTS_DIR).filter((f) => f.endsWith('.png')).sort();
+      for (const f of old.slice(0, Math.max(0, old.length - 10))) fs.unlinkSync(path.join(SHOTS_DIR, f));
+      return file;
+    } catch { return null; }
+  };
+  return { evaluate, open, screenshot, close: () => { try { ws.close(); } catch { /* */ } } };
+}
+
+/**
+ * دفعة بمحاولات: لو خانة/زرار الرفع ماظهرش (الموقع اتأخر أو نافذة فاضلة مفتوحة) ← قفل النوافذ + إعادة تحميل صفحة الطلب
+ * السريع + التأكد من الدخول والسلة ← محاولة تانية (لحد BATCH_TRIES). اللي يفضل فاشل بيترمي لـcheckAccount يتخطّى الدفعة.
+ */
+async function tryBatch(p, rows) {
+  if (!rows.length) return new Set();
+  let lastErr = null;
+  for (let t = 1; t <= BATCH_TRIES; t++) {
+    try {
+      return await tryBatchOnce(p, rows);
+    } catch (e) {
+      lastErr = e;
+      if (!RETRYABLE.test(e.message || '')) throw e;
+      const shot = await p.screenshot(`try${t}`);
+      dbg('retry', t, e.message, shot || '');
+      if (t === BATCH_TRIES) break;
+      await p.evaluate('__pharma.closeDialogs()').catch(() => null);
+      const st = await p.open();
+      if (!st?.loggedIn) throw Object.assign(new Error('دخول فارما انتهى أثناء الفحص'), { login: true });
+      // السلة كانت فاضية قبل الفحص — أي حاجة فيها دلوقتي من المحاولة اللي وقعت
+      if (st.entries > 0) await p.evaluate('__pharma.clearCart()');
+    }
+  }
+  throw Object.assign(lastErr, { skip: true });
 }
 
 /** دفعة: رفع ← اللي دخل السلة ← تفضية — بيرجّع Set بالأكواد اللي اتقبلت */
-async function tryBatch(p, rows) {
-  if (!rows.length) return new Set();
+async function tryBatchOnce(p, rows) {
   dbg('import', rows.length);
   const r = await p.evaluate(`__pharma.importCsv(${JSON.stringify(rows)})`);
   // القايمة بتترسم بعد ما النافذة تتقفل — نستنى لحد ما اللي اتقبل يظهر قبل القراية والتفضية
@@ -126,21 +172,44 @@ async function checkAccount(name, items, onProgress) {
     if (!st?.loggedIn) throw Object.assign(new Error(`حساب فارما «${name}» محتاج تسجيل دخول على جهاز الماستر`), { login: true });
     if (st.entries > 0) throw new Error(`سلة فارما «${name}» فيها ${st.entries} صنف — فضّيها الأول (الفحص مابيلمسش طلب شغال)`);
     const max = new Map();
+    // الدفعة اللي فضلت فاشلة بعد المحاولات بتتخطّى (أصنافها بتفضل «مااتفحصتش» في HR) والفحص بيكمّل — بدل ما يقع كله
+    let skipped = 0;
+    let inRow = 0;
+    let lastErr = '';
     for (let i = 0; i < items.length; i += BATCH) {
       const part = items.slice(i, i + BATCH);
-      const ok = await tryBatch(p, part.map((x) => ({ code: x.code, qty: x.qty })));
-      const rejected = part.filter((x) => !ok.has(x.code));
-      for (const x of part) if (ok.has(x.code)) max.set(x.code, x.qty);
-      // المرفوض: فيه أي توفر؟ (كمية 1)
-      const one = await tryBatch(p, rejected.map((x) => ({ code: x.code, qty: 1 })));
-      const some = rejected.filter((x) => one.has(x.code));
-      for (const x of rejected) max.set(x.code, one.has(x.code) ? 1 : 0);
-      // وفيه نص الكمية؟
-      const halfRows = some.filter((x) => x.qty > 2).map((x) => ({ code: x.code, qty: Math.ceil(x.qty / 2) }));
-      const half = await tryBatch(p, halfRows);
-      for (const r of halfRows) if (half.has(r.code)) max.set(r.code, r.qty);
-      if (onProgress) await onProgress(part.map((x) => x.code), max);
+      try {
+        const ok = await tryBatch(p, part.map((x) => ({ code: x.code, qty: x.qty })));
+        const rejected = part.filter((x) => !ok.has(x.code));
+        const got = new Map();
+        for (const x of part) if (ok.has(x.code)) got.set(x.code, x.qty);
+        // المرفوض: فيه أي توفر؟ (كمية 1)
+        const one = await tryBatch(p, rejected.map((x) => ({ code: x.code, qty: 1 })));
+        const some = rejected.filter((x) => one.has(x.code));
+        for (const x of rejected) got.set(x.code, one.has(x.code) ? 1 : 0);
+        // وفيه نص الكمية؟
+        const halfRows = some.filter((x) => x.qty > 2).map((x) => ({ code: x.code, qty: Math.ceil(x.qty / 2) }));
+        const half = await tryBatch(p, halfRows);
+        for (const r of halfRows) if (half.has(r.code)) got.set(r.code, r.qty);
+        for (const [c, q] of got) max.set(c, q);
+        inRow = 0;
+        if (onProgress) await onProgress(part.map((x) => x.code), max);
+      } catch (e) {
+        if (!e.skip) throw e;
+        skipped += part.length;
+        lastErr = e.message;
+        // قبل الدفعة اللي بعدها: السلة لازم ترجع فاضية (وإلا القراية الجاية تتلخبط بأصناف المحاولة اللي وقعت)
+        await p.evaluate('__pharma.closeDialogs()').catch(() => null);
+        const st = await p.open();
+        if (!st?.loggedIn) throw Object.assign(new Error('دخول فارما انتهى أثناء الفحص'), { login: true });
+        if (st.entries > 0) await p.evaluate('__pharma.clearCart()');
+        if (await p.evaluate('__pharma.cartIds().length')) throw new Error('سلة فارما مااتفضتش بعد دفعة فاشلة — الفحص وقف عشان مايلخبطش');
+        if (++inRow >= MAX_SKIPPED_IN_ROW) {
+          throw new Error(`موقع فارما مابيستجبش (${e.message}) — اتفحص ${max.size} صنف، والباقي هيتفحص لما تضغط تاني`);
+        }
+      }
     }
+    if (skipped) throw new Error(`اتفحص ${max.size} صنف، و${skipped} صنف مااتفحصوش لأن موقع فارما مارد (${lastErr}) — اضغط تاني لفحص الباقي`);
     return max;
   } finally {
     p.close();
